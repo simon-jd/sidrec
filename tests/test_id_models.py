@@ -67,3 +67,20 @@ def test_hstu_without_time_bias_ignores_timestamps():
         inputs, input_ts=torch.tensor([[0, 9, 10**6, 10**8]]), query_ts=torch.tensor([[5, 7, 9, 10**9]])
     )
     assert torch.allclose(a, b)
+
+
+@pytest.mark.parametrize(("width", "layers"), [(32, 1), (64, 2), (128, 3)])
+@torch.no_grad()
+def test_last_state_skips_only_unused_positions(width, layers):
+    torch.manual_seed(42)
+    model = SASRec(950, width, layers, 0.5, max_len=50).eval()
+    inputs = torch.randint(1, 951, (129, 50))
+    inputs[torch.arange(50)[None] < torch.arange(129)[:, None] % 51] = 0
+    inputs[-1, 11::3] = 0  # internal holes
+    inputs[-2, -1] = 0
+    inputs[-3] = 0
+    dense = model.encode(inputs)
+    fast = model.encode(inputs, last_only=True)
+    assert fast.shape == (len(inputs), 1, width)
+    assert torch.equal(fast[:, 0], dense[:, -1])
+    assert torch.equal(model.logits(fast[:, 0]), model.logits(dense[:, -1]))

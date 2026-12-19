@@ -81,7 +81,9 @@ def worker(tmp: Path, profile: bool) -> dict:
     def batch(s: int):
         b = {k: v[s : s + CHUNK] for k, v in split.items()}
         t0 = now()
-        states = model.encode(b["inputs"], input_ts=b["input_ts"], query_ts=b["query_ts"])[:, -1]
+        states = model.encode(b["inputs"], input_ts=b["input_ts"], query_ts=b["query_ts"], last_only=True)[
+            :, -1
+        ]
         t1 = now()
         scores = model.logits(states)
         t2 = now()
@@ -111,7 +113,14 @@ def worker(tmp: Path, profile: bool) -> dict:
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if metrics != idrec.evaluate(model, split, data.n_items):
         raise AssertionError("instrumentation changed evaluation results")
+    digest = hashlib.sha256()
+    for inputs in split["inputs"].split(CHUNK):
+        fast = model.encode(inputs, last_only=True)[:, -1]
+        if not torch.equal(fast, model.encode(inputs)[:, -1]):
+            raise AssertionError("different final states")
+        digest.update(fast.contiguous().numpy().tobytes())
     return dict(
+        states=digest.hexdigest(),
         wall_s=wall_s,
         cpu_s=cpu_s,
         rss_bytes=peak * (1 if sys.platform == "darwin" else 1024),
@@ -197,8 +206,8 @@ def replay(args):
                             env=os.environ | {"PYTHONPATH": str(code / "src"), "PYTHONHASHSEED": "0"},
                         )
                     )
-                    reference = reference or (run["metrics"], run["ranks"])
-                    if reference != (run["metrics"], run["ranks"]):
+                    reference = reference or (run["metrics"], run["ranks"], run["states"])
+                    if reference != (run["metrics"], run["ranks"], run["states"]):
                         raise AssertionError("different ranking or quality")
                     report["profiles" if pair < 0 else "runs"].append(dict(pair=pair, arm=i, **run))
                     print(pair, i, run["wall_s"], run["stages_s"], flush=True)

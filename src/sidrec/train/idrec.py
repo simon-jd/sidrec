@@ -58,7 +58,10 @@ def evaluate(model: torch.nn.Module, split: dict[str, torch.Tensor], n_items: in
     ranks = []
     for s in range(0, split["inputs"].shape[0], chunk):
         b = {k: v[s : s + chunk] for k, v in split.items()}
-        states = model.encode(b["inputs"], input_ts=b["input_ts"], query_ts=b["query_ts"])[:, -1]
+        if isinstance(model, SASRec):
+            states = model.encode(b["inputs"], last_only=True)[:, -1]
+        else:
+            states = model.encode(b["inputs"], input_ts=b["input_ts"], query_ts=b["query_ts"])[:, -1]
         scores = model.logits(states)
         exclude = history_exclusion(b["inputs"], n_items + 1)
         ranks.append(target_ranks(scores, b["target"], exclude))
