@@ -84,3 +84,49 @@ def test_last_state_skips_only_unused_positions(width, layers):
     assert fast.shape == (len(inputs), 1, width)
     assert torch.equal(fast[:, 0], dense[:, -1])
     assert torch.equal(model.logits(fast[:, 0]), model.logits(dense[:, -1]))
+
+
+@torch.no_grad()
+def test_packing_preserves_dense_gelu_offsets_and_gemm_outputs():
+    torch.manual_seed(42)
+    model = SASRec(500, 64, 2, 0.0).eval()
+    inputs = torch.randint(1, 501, (805, 50))
+    inputs[:, :40] = 0
+    dense = model.encode(inputs)[:, -1]
+    projected = []
+    gelu_inputs = []
+
+    def capture_projection(module, args, output):
+        projected.append(args[0].shape[0])
+
+    def capture_ff2(module, args, output):
+        gelu_inputs.append(args[0].clone())
+
+    dense_hook = model.blocks[-1].ff2.register_forward_hook(capture_ff2)
+    model.encode(inputs)
+    handles = [block.out.register_forward_hook(capture_projection) for block in model.blocks]
+    try:
+        fast = model.encode(inputs, last_only=True)[:, -1]
+    finally:
+        for handle in [dense_hook, *handles]:
+            handle.remove()
+    assert projected == [805 * 10, 805]
+    assert torch.equal(gelu_inputs[0][:, -1], gelu_inputs[1])
+    assert torch.equal(fast, dense)
+
+
+@pytest.mark.parametrize("batch", [1, 3, 31, 64])
+def test_last_state_preserves_training_gradients(batch):
+    torch.manual_seed(51)
+    model = SASRec(400, 32, 2, 0.3).train()
+    inputs = torch.randint(0, 401, (batch, 50))
+    params = list(model.parameters())
+    torch.manual_seed(55)
+    dense = model.encode(inputs)[:, -1]
+    torch.manual_seed(55)
+    last = model.encode(inputs, last_only=True)[:, -1]
+    assert torch.equal(last, dense)
+    full_grad = torch.autograd.grad(dense.square().sum(), params)
+    last_grad = torch.autograd.grad(last.square().sum(), params)
+    for left, right in zip(full_grad, last_grad, strict=True):
+        assert torch.equal(left, right)
